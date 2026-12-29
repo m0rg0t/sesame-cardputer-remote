@@ -13,6 +13,7 @@ std::uint32_t gSimMillis = 0;
 // harness. Hardware and network APIs are replaced by sim/stubs; no UI code is
 // copied or reimplemented for the screenshots.
 #include "../main.cpp"
+#include "../../tests/motion.h"
 
 namespace {
 
@@ -63,6 +64,8 @@ void resetScenario()
     movementActive = false;
     activeMovementKey = '\0';
     movementName = "";
+    movementId = "";
+    lastHoldMs = 0;
 }
 
 void captureScenarios()
@@ -125,13 +128,18 @@ int run(bool*)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--test-motion") == 0) {
+        resetScenario();
+        screen = Screen::Home;
+        return testMotion();
+    }
     for (int index = 1; index + 1 < argc; ++index) {
         if (std::strcmp(argv[index], "--shots") == 0) {
             shotsDirectory = argv[++index];
         }
     }
     if (shotsDirectory.empty()) {
-        std::fprintf(stderr, "usage: %s --shots DIRECTORY\n", argv[0]);
+        std::fprintf(stderr, "usage: %s --shots DIRECTORY | --test-motion\n", argv[0]);
         return 2;
     }
     return lgfx::Panel_sdl::main(run, 128);

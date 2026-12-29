@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace {
@@ -21,6 +22,7 @@ constexpr char kBuildIdentity[] =
     "cardputer-sesame-robot/application/" SESAME_REMOTE_VERSION;
 constexpr std::uint32_t kWifiTimeoutMs = 10000;
 constexpr std::uint32_t kStatusPollMs = 5000;
+constexpr std::uint32_t kHoldIntervalMs = 300;
 constexpr std::size_t kMaxWifiNetworks = 14;
 
 constexpr std::uint16_t kBg = 0x0024;
@@ -108,6 +110,8 @@ bool launchSucceeded = false;
 bool movementActive = false;
 char activeMovementKey = '\0';
 String movementName;
+String movementId;
+std::uint32_t lastHoldMs = 0;
 
 std::uint32_t lastDrawMs = 0;
 
@@ -461,7 +465,7 @@ bool requestStatus(const IPAddress& address)
     return true;
 }
 
-bool postCommand(const char* command)
+bool postCommand(const char* command, String* issuedId = nullptr)
 {
     if (!robotOnline || !validIp(robotIp) || WiFi.status() != WL_CONNECTED) {
         statusLine = "ROBOT OFFLINE";
@@ -475,11 +479,14 @@ bool postCommand(const char* command)
         statusLine = "HTTP START FAILED";
         return false;
     }
+    const char* headers[] = {"X-Motion-Id"};
+    if (issuedId) http.collectHeaders(headers, 1);
     http.addHeader("Content-Type", "application/json");
     const String body = String("{\"command\":\"") + command + "\"}";
     const int code = http.POST(body);
-    http.end();
     const bool ok = code >= 200 && code < 300;
+    if (issuedId) *issuedId = ok ? http.header(headers[0]) : String();
+    http.end();
     if (ok) {
         robotCommand = command;
         statusLine = String("SENT ") + command;
@@ -492,17 +499,33 @@ bool postCommand(const char* command)
     return ok;
 }
 
-void stopRobot()
+bool updateMovement(const char* operation)
+{
+    if (!robotOnline || !validIp(robotIp) || WiFi.status() != WL_CONNECTED) return false;
+    WiFiClient client;
+    HTTPClient http;
+    http.setConnectTimeout(300);
+    http.setTimeout(400);
+    const String path = String("/cmd?") + operation + "=" + movementId;
+    if (!http.begin(client, robotIp.toString(), 80, path)) return false;
+    const int code = http.GET();
+    http.end();
+    return code == HTTP_CODE_OK;
+}
+
+void stopRobot(bool keyReleased = false)
 {
     movementActive = false;
-    activeMovementKey = '\0';
     launchSent = true;
     if (robotOnline) {
-        const bool stopped = postCommand("stop");
+        // A key release belongs to one walk. Space and BtnA always stop everything.
+        const bool stopped = keyReleased && movementId.length()
+                                 ? updateMovement("release") : postCommand("stop");
         statusLine = stopped ? "STOPPED" : "STOP SEND FAILED";
     } else {
         statusLine = "STOP: NO ROBOT LINK";
     }
+    movementId = "";
     if (screen == Screen::Launch) screen = Screen::Home;
     dirty = true;
 }
@@ -759,13 +782,43 @@ bool movementKeyHeld(const KeysState& keys, char expected)
 void startMovement(char key)
 {
     const char* command = movementForKey(key);
-    if (!command || movementActive || !robotOnline) return;
-    if (postCommand(command)) {
+    if (!command || activeMovementKey || !robotOnline) return;
+    // Keep the key latched until physical release, even after STOP or a failed start.
+    activeMovementKey = key;
+    if (postCommand(command, &movementId)) {
+        // Sesame issues a uint32_t in hex. Never append an invalid header to a URL.
+        const auto length = movementId.length();
+        if (length > 8 || (length && std::strspn(movementId.c_str(), "0123456789abcdefABCDEF") != length)) {
+            movementId = "";
+            statusLine = "BAD MOTION ID";
+            return;
+        }
         movementActive = true;
-        activeMovementKey = key;
+        lastHoldMs = millis();
         movementName = String("HOLD ") + command;
     }
     dirty = true;
+}
+
+void serviceMovement()
+{
+    // Check the actual keys every tick, including on older robots without IDs.
+    if (!activeMovementKey) return;
+    if (!movementKeyHeld(M5Cardputer.Keyboard.keysState(), activeMovementKey)) {
+        activeMovementKey = '\0';
+        if (movementActive) stopRobot(true);
+        return;
+    }
+    if (!movementActive || !movementId.length() || millis() - lastHoldMs < kHoldIntervalMs) return;
+    if (updateMovement("hold")) {
+        lastHoldMs = millis();
+    } else {
+        // Never restart a walk after another controller stopped or replaced it.
+        movementActive = false;
+        movementId = "";
+        statusLine = "HOLD ENDED";
+        dirty = true;
+    }
 }
 
 template <typename KeysState>
@@ -784,12 +837,8 @@ void serviceInput()
         stopRobot();
         return;
     }
-    if (!M5Cardputer.Keyboard.isChange()) return;
+    if (!M5Cardputer.Keyboard.isChange() || !M5Cardputer.Keyboard.isPressed()) return;
     const auto& keys = M5Cardputer.Keyboard.keysState();
-    if (!M5Cardputer.Keyboard.isPressed()) {
-        if (movementActive) stopRobot();
-        return;
-    }
     char key = inputCharacter(keys);
     if (key >= 'A' && key <= 'Z') key = static_cast<char>(key - 'A' + 'a');
 
@@ -814,10 +863,7 @@ void serviceInput()
     }
 
     if (screen == Screen::Home) {
-        if (movementActive) {
-            if (!movementKeyHeld(keys, activeMovementKey)) stopRobot();
-            return;
-        }
+        if (movementActive) return;
         const char movementKey = movementKeyForInput(key, keys.fn);
         if (movementForKey(movementKey)) startMovement(movementKey);
         else if (key == ';') selectedAction = (selectedAction + kActionCount - 1) % kActionCount;
@@ -931,6 +977,7 @@ void loop()
     }
     M5Cardputer.update();
     serviceInput();
+    serviceMovement();
     serviceConnection();
     serviceWifiScan();
     serviceDiscovery();

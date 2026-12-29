@@ -23,7 +23,8 @@ struct SimM5 {
 };
 
 struct SimButton {
-    bool wasPressed() const { return false; }
+    bool pressed = false;
+    bool wasPressed() const { return pressed; }
 };
 
 struct SimKeysState {
@@ -35,8 +36,9 @@ struct SimKeysState {
 };
 
 struct SimKeyboard {
-    bool isChange() const { return false; }
-    bool isPressed() const { return false; }
+    bool changed = false;
+    bool isChange() const { return changed; }
+    bool isPressed() const { return keys.enter || keys.del || keys.space || keys.fn || !keys.word.empty(); }
     const SimKeysState& keysState() const { return keys; }
     SimKeysState keys;
 };
