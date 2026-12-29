@@ -46,8 +46,8 @@ use GitHub Actions.
   has joined a station network.
 - Provides an on-device 2.4 GHz network scanner and password entry screen.
 - Shows a neon launch animation before sending each selected pose.
-- Moves while a WASD or arrow key is held, sends `stop` on release, and gives
-  Space / the Go button an immediate stop action.
+- Moves while a WASD or arrow key is held. Releasing the key ends that walk.
+  Space and the Go button send a global stop.
 - Keeps entered Wi-Fi credentials in RAM only. It never initializes or erases
   the shared M5Apps NVS partition.
 
@@ -104,6 +104,24 @@ The controller expects the current Sesame firmware endpoints:
 - `GET /api/status`
 - `POST /api/command` with `{"command":"wave"}`
 
+With [Sesame firmware #102](https://github.com/dorianborian/sesame-robot/pull/102),
+a direction command returns an `X-Motion-Id` header. The remote sends
+`GET /cmd?hold=<id>` about every 300 ms while the key is down and
+`GET /cmd?release=<id>` on release. If a refresh fails or another controller
+stops the walk, release the key and press it again to move. The robot returns
+to standing after 1.2 seconds without a valid refresh.
+
+Older firmware omits the header. The remote then sends a single direction
+command followed by `stop` on release. This mode relies on the stop reaching
+the robot.
+
 For LAN mDNS discovery, the robot and Cardputer must be on the same 2.4 GHz
 network and the robot must have joined that network. Direct AP control works
 without a router through the guarded gateway fallback.
+
+Run the offline movement checks with PlatformIO and SDL2 installed.
+
+```sh
+pio run -e native-sim
+.pio/build/native-sim/program --test-motion
+```
